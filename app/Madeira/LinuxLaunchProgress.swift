@@ -5,10 +5,12 @@ import Foundation
 /// Only observations advance the stage. No elapsed-time or percentage estimate.
 struct LinuxLaunchProgress {
     enum Stage: Int, CaseIterable {
-        case preparing, runtime, prefix, arena, program, antiCheat, window, renderer, frames
-        var key: String { ["preparing","runtime","prefix","arena","program","anti-cheat","window","renderer","frames"][rawValue] }
+        case preparing, runtime, prefix, arena, winePrefix, steam, steamClient, steamLogin, steamTicket, program, antiCheat, window, renderer, frames
+        var key: String { ["preparing","runtime","prefix","arena","wine-prefix","steam","steam-client","steam-login","steam-ticket","program","anti-cheat","window","renderer","frames"][rawValue] }
         var label: String {
             ["Preparing Wine Linux…", "Linux runtime ready", "Linux prefix ready", "JIT arena opened",
+             "Creating Wine prefix…", "Starting Steam helper…", "Loading Steam client…",
+             "Signing in to Steam…", "Waiting for Steam ownership ticket…",
              "Wine launched the program", "Anti-cheat launcher observed", "Launcher window created; waiting for game rendering…",
              "Render swapchain created", "First displayed frames confirmed"][rawValue]
         }
@@ -53,6 +55,11 @@ struct LinuxLaunchProgress {
         // A credential-bearing line is not displayed, logged, or interpreted.
         if line.uppercased().contains("AUTH_" + "PASSWORD") { return false }
         if line.contains("arène JIT RX") && line.contains("Mio") { return mark(.arena) }
+        if line.contains("[linux-game] stage=prefix-create") { return mark(.winePrefix) }
+        if line.contains("[linux-game] stage=steam") { return mark(.steam) }
+        if line.contains("[linux-steam] client-stage=1") { return mark(.steamClient) }
+        if line.contains("[linux-steam] logon-start=1") { return mark(.steamLogin) }
+        if line.contains("[linux-steam] owned=1") { return mark(.steamTicket) }
         if line.contains("[linux-game] stage=game") { return mark(.program) }
         if line.localizedCaseInsensitiveContains("EasyAntiCheat") || line.localizedCaseInsensitiveContains("anticheatlauncher") { return mark(.antiCheat) }
         if line.hasPrefix("[wsd-ios] client ") && line.contains(" : fenêtre ") { return mark(.window) }

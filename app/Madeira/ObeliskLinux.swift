@@ -564,6 +564,8 @@ struct ObeliskLinuxSteam {
         case 30: return "The Steam client in the installed Linux runtime is not one Madeira knows. Download the Linux runtime again in Settings › Runtimes › Wine Linux, then start \(title) again."
         case 33, 37: return "Steam did not take the saved sign-in. Sign in to Steam again in Madeira, then start \(title) again."
         case 34: return "Steam did not confirm in 90 seconds that this account is online and owns \(title). Check the connection and the signed-in account, then try again."
+        case 39: return "Steam startup timed out. Restart Madeira and check the last Steam step in the log."
+        case 40: return "The Steam helper exited before it could start the game. Check the helper exit code in the log."
         case 38: return "Steam did not hand out the ownership ticket for \(title). Try again in a few minutes."
         default: return "Steam could not start on the Linux engine (code \(code))."
         }
@@ -733,12 +735,25 @@ extension ObeliskLinuxSession {
         LD_LIBRARY_PATH="/opt/steam/linux64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /home/user/.obelisk-steam-guest /opt/steam/linux64/steamclient.so "$app" /home/user/.obelisk-steam-auth "$state" "$stop_file" &
         guest=$!
         echo "[linux-game] stage=steam" >&2
-        while [ ! -s "$state" ] && kill -0 "$guest" 2>/dev/null && [ ! -e "$stop_file" ]; do sleep 1; done
+        # The helper's own 90 s limit starts only after client initialization.
+        ticks=0
+        while [ ! -s "$state" ] && kill -0 "$guest" 2>/dev/null && [ ! -e "$stop_file" ]; do
+            if [ "$ticks" -ge 120 ]; then
+                echo "[linux-game] Steam initialization timed out" >&2
+                kill -KILL "$guest" 2>/dev/null
+                wait "$guest" 2>/dev/null
+                echo "stopped 39" > "$state"
+                break
+            fi
+            sleep 1
+            ticks=$((ticks+1))
+        done
         rm -f /home/user/.obelisk-steam-auth
-        if [ "$(cat "$state" 2>/dev/null)" != ready ]; then
+        if [ -e "$stop_file" ] || [ "$(cat "$state" 2>/dev/null)" != ready ]; then
             if [ ! -s "$state" ] && [ ! -e "$stop_file" ] && ! kill -0 "$guest" 2>/dev/null; then
                 wait "$guest"; rc=$?
                 echo "[linux-game] Steam helper exit=$rc" >&2
+                echo "stopped 40" > "$state"
             fi
             echo "[linux-game] Steam: $(cat "$state" 2>/dev/null || echo "no answer"); the game was not started" >&2
             /opt/wine/bin/wineserver -k

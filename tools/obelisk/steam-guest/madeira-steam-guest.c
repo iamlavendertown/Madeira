@@ -235,7 +235,9 @@ int main(int argc, char **argv)
     struct auth auth = {0};
     int result = 30;
     quiet_client();
-    check_semaphores();
+    // Keep the diagnostic semaphore allocation and IPC_RMID off the HD2 launch path.
+    if (argc != 6 || strcmp(argv[2], "553850")) check_semaphores();
+    else event("hd2-test", 2);
     if (argc == 3 && !strcmp(argv[1], "--check")) {
         bool ok = open_client(&c, argv[2]);
         event("layout-known", ok);
@@ -249,7 +251,7 @@ int main(int argc, char **argv)
     unsigned long app = strtoul(argv[2], &end, 10);
     if (!take_auth(argv[3], &auth) || !end || *end || app != auth.app_id) { result = 37; goto done; }
     if (app == 553850 && !strcmp(argv[1], "/opt/steam/linux64/steamclient.so")) {
-        event("hd2-test", 1);
+        event("handoff-read", 1);
         check_sdk("/home/user/.steam/sdk64", "/opt/steam/linux64");
     }
     if (!open_client(&c, argv[1])) goto done;
