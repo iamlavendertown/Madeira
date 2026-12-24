@@ -716,15 +716,30 @@ extension ObeliskLinuxSession {
         steam="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
         mkdir -p "$steam" /home/user/.steam
         cp -u /opt/steam/steamclient.dll /opt/steam/steamclient64.dll "$steam/" || exit 4
-        ln -sfn /opt/steam/linux64 /home/user/.steam/sdk64
+        # A repeated launch can make ln treat sdk64 as a directory in the guest.
+        sdk=/home/user/.steam/sdk64
+        if [ -L "$sdk" ] && [ "$(readlink "$sdk")" != /opt/steam/linux64 ]; then
+            rm -f "$sdk"
+        fi
+        if [ ! -e "$sdk" ] && [ ! -L "$sdk" ]; then
+            ln -s /opt/steam/linux64 "$sdk"
+        fi
+        if [ ! -r "$sdk/steamclient.so" ]; then
+            echo "[linux-game] sdk64 client unavailable" >&2
+        fi
         export Steam3Master=127.0.0.1:41001 SteamClientService=127.0.0.1:41002
         state=/home/user/.obelisk-steam-status
-        /home/user/.obelisk-steam-guest /opt/steam/linux64/steamclient.so "$app" /home/user/.obelisk-steam-auth "$state" "$stop_file" &
+        # Resolve the client's bundled dependencies only in the Steam helper.
+        LD_LIBRARY_PATH="/opt/steam/linux64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /home/user/.obelisk-steam-guest /opt/steam/linux64/steamclient.so "$app" /home/user/.obelisk-steam-auth "$state" "$stop_file" &
         guest=$!
         echo "[linux-game] stage=steam" >&2
         while [ ! -s "$state" ] && kill -0 "$guest" 2>/dev/null && [ ! -e "$stop_file" ]; do sleep 1; done
         rm -f /home/user/.obelisk-steam-auth
         if [ "$(cat "$state" 2>/dev/null)" != ready ]; then
+            if [ ! -s "$state" ] && [ ! -e "$stop_file" ] && ! kill -0 "$guest" 2>/dev/null; then
+                wait "$guest"; rc=$?
+                echo "[linux-game] Steam helper exit=$rc" >&2
+            fi
             echo "[linux-game] Steam: $(cat "$state" 2>/dev/null || echo "no answer"); the game was not started" >&2
             /opt/wine/bin/wineserver -k
             exit 4

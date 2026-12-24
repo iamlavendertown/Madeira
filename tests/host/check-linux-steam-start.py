@@ -54,7 +54,7 @@ WINE = """#!/bin/sh
 touch %R/home/user/.obelisk-stop
 """
 
-def run(state, folder=None):
+def run(state, folder=None, link=None):
     """state: None = not a Steam game, else what the stand-in Steam program writes ("" = it dies without a word)."""
     with tempfile.TemporaryDirectory() as tmp:
         root, home = Path(tmp).resolve(), Path(tmp).resolve() / "home/user"
@@ -68,14 +68,21 @@ def run(state, folder=None):
         (home / "prefix/system.reg").write_text("x")
         (home / ".obelisk-args").write_text("--bundle-dir\ndata dir\n")
         if state is not None:
+            if link:
+                (home / ".steam").mkdir()
+                (home / ".steam/sdk64").symlink_to(root / link)
             (home / ".obelisk-steam").write_text(f"553850\n{'' if folder is None else str(root) + folder}\n")
             (home / ".obelisk-steam-auth").write_text("secret")
-            script(home / ".obelisk-steam-guest", f'#!/bin/sh\n[ -n "{state}" ] && echo "{state}" > "$4"\n'
+            script(home / ".obelisk-steam-guest", f'#!/bin/sh\n[ "${{LD_LIBRARY_PATH%%:*}}" = "%R/opt/steam/linux64" ] || exit 42\n[ -n "{state}" ] && echo "{state}" > "$4"\n'
                    + ('while [ ! -e "$5" ]; do sleep 0.1; done\n' if state == "ready" else "exit 34\n"))
         text = re.sub(r"(?<![\w.])/(home/user|opt/(?:wine|steam|game))", lambda m: f"{root}/{m[1]}", body).replace("sleep 15", "sleep 0.2")
         script(root / "launch", text)
         done = subprocess.run(["sh", str(root / "launch"), f"{root}/opt/game/bin/game.exe"], capture_output=True, text=True, timeout=30)
         ran = (root / "ran").read_text().replace(str(root), "").splitlines() if (root / "ran").exists() else []
+        if state == "":
+            check("silent exit reported", "Steam helper exit=34" in done.stderr, done.stderr)
+        if link:
+            check("sdk64 resolves " + link, (home / ".steam/sdk64/steamclient.so").is_file(), done.stderr)
         return done.returncode, ran, [f for f in (".obelisk-steam-auth", ".obelisk-args", ".obelisk-steam") if (home / f).exists()]
 
 STEAM = r"C:\windows\system32\steam.exe"
@@ -84,6 +91,8 @@ check("ready: starts through steam.exe with every argument",
       ran == ["cwd=/opt/game/bin", "app=553850 client=127.0.0.1:41002", STEAM, "/opt/game/bin/game.exe", "--bundle-dir", "data dir"], ran)
 check("ready: no sign-in or argument file left", not left, left)
 check("ready: the entry's working folder is used", run("ready", "/opt/game")[1][0] == "cwd=/opt/game")
+for link in ("opt/steam/linux64", "missing"):
+    check("repeat start " + link, run("ready", link=link)[1] == ran)
 for state in ("stopped 34", "stopped 38", ""):
     code, ran, left = run(state)
     check(f"{state or 'no answer'}: the game is not started", code == 4 and not ran and not left, (code, ran, left))

@@ -164,6 +164,7 @@ static bool layout_known(const struct client *c)
 
 static bool open_client(struct client *c, const char *path)
 {
+    event("client-stage", 1);
     c->lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!c->lib) { event("client-open", 0); return false; }
     void *(*factory)(const char *, int *) = dlsym(c->lib, "CreateInterface");
@@ -179,8 +180,10 @@ static bool open_client(struct client *c, const char *path)
         !c->get_callback || !c->free_callback || !dladdr((void *)factory, &info)) { event("client-exports", 0); return false; }
     c->base = (uintptr_t)info.dli_fbase;
     int code = -1;
+    event("client-stage", 2);
     c->engine = factory("CLIENTENGINE_INTERFACE_VERSION005", &code);
     if (!c->engine) { event("client-engine", code); return false; }
+    event("client-stage", 3);
     c->user = c->create_global(&c->pipe);
     event("global-user", c->user);
     if (c->user <= 0 || c->pipe <= 0) return false;
