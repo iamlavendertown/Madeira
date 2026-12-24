@@ -211,6 +211,24 @@ static void drain(struct client *c)
 
 #define CALL(slot, ret, ...) ((ret (*)(void *, ##__VA_ARGS__))(*(void ***)c.user_object)[slot])
 
+/* Test build for the stock 0.3.4 launcher. Repair only a missing or dangling
+ * SDK link. Never unlink a real directory, regular file or working link. */
+static void check_sdk(const char *sdk, const char *target)
+{
+    char client[512];
+    struct stat st;
+    if (snprintf(client, sizeof client, "%s/steamclient.so", sdk) >= (int)sizeof client) return;
+    if (access(client, R_OK) != 0) {
+        if (lstat(sdk, &st) == 0 && S_ISLNK(st.st_mode) &&
+            stat(sdk, &st) != 0 && errno == ENOENT) {
+            if (unlink(sdk) != 0) { event("sdk-unlink-error", errno); return; }
+        }
+        if (lstat(sdk, &st) != 0 && errno == ENOENT && symlink(target, sdk) != 0)
+            event("sdk-link-error", errno);
+    }
+    event("sdk-readable", access(client, R_OK) == 0);
+}
+
 int main(int argc, char **argv)
 {
     struct client c = {0};
@@ -230,6 +248,10 @@ int main(int argc, char **argv)
     char *end = NULL;
     unsigned long app = strtoul(argv[2], &end, 10);
     if (!take_auth(argv[3], &auth) || !end || *end || app != auth.app_id) { result = 37; goto done; }
+    if (app == 553850 && !strcmp(argv[1], "/opt/steam/linux64/steamclient.so")) {
+        event("hd2-test", 1);
+        check_sdk("/home/user/.steam/sdk64", "/opt/steam/linux64");
+    }
     if (!open_client(&c, argv[1])) goto done;
     CALL(TOKEN, void, const char *, const char *)(c.user_object, auth.token, auth.account);
     clear(auth.token, sizeof auth.token);
