@@ -59,16 +59,28 @@ static void event(const char *name, long value)
     fflush(events);
 }
 
-static void status(const char *text)
+static bool status(const char *text)
 {
-    if (!status_path) return;
+    if (!status_path) return false;
     char tmp[512];
-    if (snprintf(tmp, sizeof tmp, "%s.new", status_path) >= (int)sizeof tmp) return;
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd < 0) return;
-    bool ok = write(fd, text, strlen(text)) == (ssize_t)strlen(text);
-    close(fd);
-    if (ok) rename(tmp, status_path); else unlink(tmp);
+    if (snprintf(tmp, sizeof tmp, "%s.new", status_path) >= (int)sizeof tmp) return false;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) { event("status-open-error", errno); return false; }
+    size_t left = strlen(text);
+    while (left) {
+        ssize_t n = write(fd, text, left);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { event("status-write-error", n ? errno : EIO); break; }
+        text += n;
+        left -= (size_t)n;
+    }
+    if (close(fd) != 0) event("status-close-error", errno);
+    else if (!left) {
+        if (rename(tmp, status_path) == 0) return true;
+        event("status-rename-error", errno);
+    }
+    unlink(tmp);
+    return false;
 }
 
 /* The game log can be shared by the player, and Valve's client may print account details or paths: only this
@@ -134,7 +146,13 @@ static bool take_auth(const char *path, struct auth *out)
     if (fd < 0) return false;
     size_t used = 0;
     ssize_t n;
-    while (used < sizeof bytes && (n = read(fd, bytes + used, sizeof bytes - used)) > 0) used += (size_t)n;
+    while (used < sizeof bytes) {
+        n = read(fd, bytes + used, sizeof bytes - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { event("handoff-read-error", errno); used = 0; break; }
+        if (!n) break;
+        used += (size_t)n;
+    }
     close(fd);
     bool ok = access(path, F_OK) != 0 && used < sizeof bytes && parse_auth(bytes, used, out);
     clear(bytes, sizeof bytes);
@@ -237,7 +255,7 @@ int main(int argc, char **argv)
     quiet_client();
     // Keep the diagnostic semaphore allocation and IPC_RMID off the HD2 launch path.
     if (argc != 6 || strcmp(argv[2], "553850")) check_semaphores();
-    else event("hd2-test", 2);
+    else event("hd2-test", 4);
     if (argc == 3 && !strcmp(argv[1], "--check")) {
         bool ok = open_client(&c, argv[2]);
         event("layout-known", ok);
@@ -255,8 +273,10 @@ int main(int argc, char **argv)
         check_sdk("/home/user/.steam/sdk64", "/opt/steam/linux64");
     }
     if (!open_client(&c, argv[1])) goto done;
+    if (app == 553850) event("client-initialized", 1);
     CALL(TOKEN, void, const char *, const char *)(c.user_object, auth.token, auth.account);
     clear(auth.token, sizeof auth.token);
+    if (app == 553850) event("logon-request", 1);
     int32_t started = CALL(LOGON, int32_t, uint64_t)(c.user_object, auth.steam_id);
     clear(&auth, sizeof auth);
     event("logon-start", started);
@@ -265,6 +285,8 @@ int main(int argc, char **argv)
     uint32_t *apps = calloc(65536, sizeof *apps);
     if (!apps) goto done;
     uint64_t begin = now_ms(), asked = 0;
+    uint64_t report = begin;
+    unsigned retries = 0;
     bool online = false, owned = false, ready = false;
     result = 34;
     while (access(stop, F_OK) != 0) {
@@ -273,6 +295,10 @@ int main(int argc, char **argv)
         bool signed_in = c.logged_on(c.user, c.pipe) && c.connected(c.user, c.pipe) &&
             CALL(LOGGED_ON, bool)(c.user_object) && CALL(CONNECTED, bool)(c.user_object);
         if (signed_in != online) { online = signed_in; event("online", online); }
+        if (app == 553850 && !ready && now - report >= 10000) {
+            event(!online ? "waiting-online-ms" : !owned ? "waiting-ownership-ms" : "waiting-ticket-ms", (long)(now - begin));
+            report = now;
+        }
         if (!ready && online && now - asked >= 250) {
             asked = now;
             if (!owned) {
@@ -288,7 +314,18 @@ int main(int argc, char **argv)
             }
             if (owned) {
                 uint32_t length = CALL(TICKET_LENGTH, uint32_t, uint32_t)(c.user_object, (uint32_t)app);
-                if (length) { ready = true; result = 0; event("ownership-ticket-bytes", length); status("ready\n"); }
+                if (length) {
+                    if (access(stop, F_OK) == 0) break;
+                    if (status("ready\n")) {
+                        ready = true;
+                        result = 0;
+                        event("ownership-ticket-bytes", length);
+                        event("status-published", 1);
+                    } else if (++retries >= 5) {
+                        result = 41;
+                        break;
+                    }
+                }
             }
         }
         if (!ready && now - begin > 90000) break;
