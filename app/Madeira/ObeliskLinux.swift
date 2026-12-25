@@ -707,7 +707,17 @@ extension ObeliskLinuxSession {
         echo "[linux-game] install folder linked into drive_c" >&2
     fi
     cd "$(dirname "$exe")"
-    /opt/wine/bin/wineserver -p0
+    # Let Wine start its own server on demand for HD2. Avoid a blocking
+    # server preflight before the Steam helper can report readiness.
+    launch_id=
+    if [ -f /home/user/.obelisk-steam ]; then
+        read -r launch_id < /home/user/.obelisk-steam
+    fi
+    if [ "$launch_id" = 553850 ]; then
+        echo "[linux-game] hd2-test=3" >&2
+    else
+        /opt/wine/bin/wineserver -p0
+    fi
     # (linux-steam-start) A Steam game: Valve's own Linux client signs in beside the game and must say the account
     # owns it before the game starts; the game then starts through Proton's steam.exe, which leads to that client.
     if [ -f /home/user/.obelisk-steam ]; then
@@ -774,7 +784,7 @@ extension ObeliskLinuxSession {
             echo "[linux-game] launcher ended, status $status; waiting for the stop request" >&2
         fi
         if [ -e "$stop_file" ]; then /opt/wine/bin/wineserver -k; break; fi
-        sleep 15
+        if [ "$launch_id" = 553850 ]; then sleep 1; else sleep 15; fi
     done
     exit "${status:-0}"
     """
@@ -1161,7 +1171,7 @@ extension ObeliskLinuxSession {
                 } else {
                     unsetenv("LKD_SWAP_DONOR")
                 }
-                LogStore.shared.log("[obelisk-linux] game=\(game.key) arena=\(game.arenaMB)MB swap=\(swap.mebibytes)MiB donor=\(donorBytes >> 20)MiB ram_budget=\(ramBudgetMiB)MiB starting")
+                LogStore.shared.log("[obelisk-linux] game=\(game.key) arena=\(pool.size >> 20)MB swap=\(swap.mebibytes)MiB donor=\(donorBytes >> 20)MiB ram_budget=\(ramBudgetMiB)MiB starting")
                 let argv = ["/bin/sh", "/home/user/.obelisk-launch", "/opt/game/" + game.program]
                 let strings = argv.map { strdup($0)! }
                 defer { strings.forEach { free($0) } }
